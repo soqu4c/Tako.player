@@ -695,6 +695,16 @@ function selectAudio(k) {
 const feeds = new Map(); // feed id -> AudioStream
 // Other tracks of the file played at the same time as the chosen one (k -> AudioStream)
 const extraTracks = new Map();
+let audioTickTimer = null;
+
+function syncAudioTickTimer() {
+  const active = !!state.pendingExt || !!state.ext || extraTracks.size > 0;
+  if (active && audioTickTimer === null) audioTickTimer = setInterval(audioTick, 200);
+  else if (!active && audioTickTimer !== null) {
+    clearInterval(audioTickTimer);
+    audioTickTimer = null;
+  }
+}
 
 function toggleExtraTrack(k) {
   if (!state.info || k === state.audioK) return;
@@ -706,6 +716,7 @@ function toggleExtraTrack(k) {
     extraTracks.set(k, s);
     s.start(video.currentTime);
   }
+  syncAudioTickTimer();
   applyVolume();
   syncExt(true);
   osd(extraTracks.size ? `Слышно дорожек: ${extraTracks.size + 1}` : 'Одна дорожка');
@@ -860,6 +871,7 @@ function dropExt() {
   if (state.pendingExt) state.pendingExt.destroy();
   if (state.ext) state.ext.destroy();
   state.pendingExt = state.ext = null;
+  syncAudioTickTimer();
   applyVolume();
 }
 
@@ -877,6 +889,7 @@ function routeAudio(k, prevK = k) {
   const s = new AudioStream(currentItem().path, state.audioStreams[k].index, k);
   s.prevK = prevK;
   state.pendingExt = s;
+  syncAudioTickTimer();
   applyVolume();
   s.start(video.currentTime);
 }
@@ -907,6 +920,7 @@ function syncOne(s, hard) {
 }
 
 function audioTick() {
+  const extraCount = extraTracks.size;
   const p = state.pendingExt;
   if (p) {
     if (p.failed) {
@@ -946,8 +960,9 @@ function audioTick() {
     syncExt(false);
     s.maintain();
   }
+  if (extraTracks.size !== extraCount) renderMixListen();
+  syncAudioTickTimer();
 }
-setInterval(audioTick, 200);
 
 // After a jump outside what is buffered, restart the feed from the new position
 video.addEventListener('seeking', () => {
@@ -1334,9 +1349,9 @@ video.addEventListener('ended', () => {
   }
 });
 
-function updateProgress() {
+function updateProgress(at = null) {
   const d = duration();
-  const t = video.currentTime || 0;
+  const t = at == null ? (scrubbingTo == null ? (video.currentTime || 0) : scrubbingTo) : at;
   const pct = d ? clamp(t / d * 100, 0, 100) : 0;
   $('#played').style.width = pct + '%';
   $('#handle').style.left = pct + '%';
@@ -1439,6 +1454,7 @@ bindTimeInput($('#out-time'), setOut);
 // ---------- timeline
 
 const bar = $('#timeline');
+let scrubbingTo = null;
 function timeAt(e) {
   const r = bar.getBoundingClientRect();
   return clamp((e.clientX - r.left) / r.width, 0, 1) * duration();
@@ -1449,6 +1465,11 @@ bar.addEventListener('pointerdown', e => {
   const flag = e.target.closest('.flag');
   const which = flag && flag.dataset.which;
   bar.setPointerCapture(e.pointerId);
+  let scrubTime = video.currentTime;
+  const resumeAfterScrub = !video.paused;
+  if (resumeAfterScrub) video.pause();
+  let lastPreviewSeek = 0;
+  scrubbingTo = scrubTime;
   const move = ev => {
     let t = timeAt(ev);
     if (which === 'in') {
@@ -1458,14 +1479,25 @@ bar.addEventListener('pointerdown', e => {
       t = Math.max(t, (state.inPt ?? -Infinity) + 0.05);
       setOut(t);
     }
-    video.currentTime = t;
-    updateProgress();
+    // Use accurate seeks rather than fastSeek, which can jump to widely spaced keyframes
+    // in long OBS recordings. Throttle requests so pointer events don't flood the decoder.
+    scrubTime = t;
+    scrubbingTo = t;
+    const now = performance.now();
+    if (now - lastPreviewSeek >= 200) {
+      lastPreviewSeek = now;
+      video.currentTime = t;
+    }
+    updateProgress(t);
   };
   if (!which) move(e);
   const up = () => {
     bar.removeEventListener('pointermove', move);
     bar.removeEventListener('pointerup', up);
     bar.removeEventListener('pointercancel', up);
+    scrubbingTo = null;
+    video.currentTime = scrubTime;
+    if (resumeAfterScrub) video.play().catch(() => {});
   };
   bar.addEventListener('pointermove', move);
   bar.addEventListener('pointerup', up);
@@ -1967,7 +1999,7 @@ function renderMixListen() {
   $('#btn-mixlisten').classList.toggle('on', !!n);
 }
 $('#btn-mixlisten').onclick = e => { const r = e.currentTarget.getBoundingClientRect(); mixListenMenu(r.left, r.top - 8 - 36 * state.audioStreams.length); };
-setInterval(renderMixListen, 1000);
+renderMixListen();
 
 // Keyboard zoom goes toward the mouse when it is over the picture, like the wheel does
 let lastMouse = null;

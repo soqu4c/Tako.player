@@ -312,8 +312,6 @@ async function renderSettings(tabId = settingsTab) {
     panel.innerHTML = `<div class="about"><img src="assets/logo.png" alt=""><span class="app-name">Tako<span class="app-suffix">.player</span></span>
       <div>Версия ${version}</div><div>Видео, музыка, обрезка и дорожки — без лишнего.</div><small>Работает на Electron и FFmpeg</small>
       <div class="about-update"><span id="about-update-text"></span>
-        <div class="about-channel"><span>Версия:</span><button data-ch="stable" class="btn small">Основная</button><button data-ch="beta" class="btn small">Бета</button></div>
-        <small id="about-channel-hint">Бета получает новое раньше, но может работать с ошибками</small>
         <div class="about-links"><button id="about-check" class="btn small"></button><button id="about-news" class="btn small">Что нового</button><button id="about-project" class="btn small ghost">Страница проекта на GitHub</button></div>
         <button id="about-bug" class="btn small ghost"><svg class="i"><use href="#i-info"/></svg>Сообщить об ошибке</button></div>
       <div class="donate"><div>Нравится плеер? Можно поддержать автора — это помогает делать Tako лучше.</div>
@@ -322,10 +320,7 @@ async function renderSettings(tabId = settingsTab) {
     $('#about-bug').onclick = () => reportBug('Настройки');
     $('#about-news').onclick = () => openNews();
     $('#about-donate').onclick = () => api.openDonate();
-    $('#about-check').onclick = () => (upd.status === 'ready' ? api.updateInstall() : api.updateCheck());
-    for (const b of document.querySelectorAll('.about-channel button')) {
-      b.onclick = async () => renderUpdate({ channel: await api.updateChannel(b.dataset.ch) });
-    }
+    $('#about-check').onclick = () => (upd.status === 'ready' ? api.updateInstall() : upd.status === 'available' ? api.updateDownload() : api.updateCheck());
     renderUpdate(upd);
     return;
   }
@@ -859,13 +854,13 @@ async function pvPump() {
   pvPump();
 }
 
-bar.addEventListener('mousemove', e => {
+bar.addEventListener('pointermove', e => {
   if (!state.info) return;
   const r = bar.getBoundingClientRect();
   const x = clamp(e.clientX - r.left, 0, r.width);
   const t = timeAt(e);
   const withFrame = settings.preview && !!state.videoStream;
-  tip.hidden = false;
+  tip.hidden = !!pv.dragging;
   tip.classList.toggle('no-frame', !withFrame);
   $('#tip-time').textContent = fmt(t);
   const half = withFrame ? 116 : 26;
@@ -880,7 +875,16 @@ bar.addEventListener('mousemove', e => {
     pvPump();
   }
 });
+bar.addEventListener('pointerdown', e => {
+  if (e.button === 0) {
+    pv.dragging = true;
+    tip.hidden = true;
+  }
+});
+window.addEventListener('pointerup', () => { pv.dragging = false; });
+window.addEventListener('pointercancel', () => { pv.dragging = false; });
 bar.addEventListener('mouseleave', () => {
+  if (pv.dragging) return;
   tip.hidden = true;
   pv.hoverKey = null;
 });
@@ -2481,6 +2485,7 @@ function updateText(s) {
   switch (s.status) {
     case 'checking': return 'Проверяю обновления…';
     case 'latest': return 'У вас последняя версия';
+    case 'available': return `Доступна версия ${s.version}`;
     case 'downloading': return `Скачиваю версию ${s.version}… ${s.percent || 0}%`;
     case 'ready': return `Версия ${s.version} скачана — установится при перезапуске`;
     case 'error': return 'Не удалось проверить обновления: ' + s.message;
@@ -2497,7 +2502,7 @@ let updNoteClosed = null;
 function renderUpdateNote() {
   const note = $('#upd-note');
   const splashUp = document.querySelector('#splash') && !$('#splash').classList.contains('out');
-  const busy = upd.status === 'downloading' || upd.status === 'ready';
+  const busy = upd.status === 'available' || upd.status === 'downloading' || upd.status === 'ready';
   const show = busy && !splashUp && updNoteClosed !== upd.version;
   if (show && note.hidden) {
     note.hidden = false;
@@ -2506,13 +2511,20 @@ function renderUpdateNote() {
     note.classList.add('in');
   } else if (!show) note.hidden = true;
   if (!show) return;
+  const available = upd.status === 'available';
+  const downloading = upd.status === 'downloading';
   const ready = upd.status === 'ready';
-  $('#upd-text').textContent = ready ? `Готова новая версия ${upd.version}` : `Скачивается обновление ${upd.version || ''} — ${upd.percent || 0}%`;
-  $('#upd-bar').hidden = ready;
+  $('#upd-text').textContent = available ? `Доступна версия ${upd.version}`
+    : ready ? `Готова новая версия ${upd.version}`
+    : `Скачивается обновление ${upd.version || ''} — ${upd.percent || 0}%`;
+  $('#upd-bar').hidden = !downloading;
   $('#upd-bar i').style.width = (upd.percent || 0) + '%';
-  $('#upd-go').hidden = !ready;
+  // button shown both when a version is available (to start) and when ready (to install); hidden mid-download
+  const go = $('#upd-go');
+  go.hidden = downloading;
+  go.textContent = ready ? 'Перезапустить' : 'Обновить';
 }
-$('#upd-go').onclick = () => api.updateInstall();
+$('#upd-go').onclick = () => (upd.status === 'ready' ? api.updateInstall() : api.updateDownload());
 $('#upd-close').onclick = () => {
   updNoteClosed = upd.version;
   renderUpdate({});
@@ -2529,9 +2541,8 @@ function renderUpdate(s) {
   if (!text) return;
   text.textContent = updateText(upd);
   const check = $('#about-check');
-  check.textContent = upd.status === 'ready' ? 'Перезапустить и обновить' : 'Проверить обновления';
+  check.textContent = upd.status === 'ready' ? 'Перезапустить и обновить' : upd.status === 'available' ? `Скачать версию ${upd.version}` : 'Проверить обновления';
   check.disabled = upd.enabled === false || upd.status === 'checking' || upd.status === 'downloading';
-  for (const b of document.querySelectorAll('.about-channel button')) b.classList.toggle('accent', b.dataset.ch === (upd.channel || 'stable'));
 }
 
 api.onUpdate(renderUpdate);

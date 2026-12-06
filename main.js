@@ -39,8 +39,8 @@ const FF_BASE = ['-hide_banner', '-y', '-nostats', '-progress', 'pipe:1'];
 // Lets the renderer switch between audio tracks of one file natively
 app.commandLine.appendSwitch('enable-blink-features', 'AudioVideoTracks');
 
-// Installed, the beta is the same program as the main version (switched in Settings → About) and
-// keeps its settings; run from the source folder it keeps its own, so testing never touches them
+// Installed builds share the player's settings; a source run keeps a separate profile so testing
+// never touches the installed player's data.
 app.setPath('userData', app.isPackaged ? path.join(app.getPath('appData'), 'takao') : path.join(app.getPath('appData'), 'takao-beta'));
 
 // Interface language. The page keeps the choice; it is mirrored here for native dialogs and
@@ -193,12 +193,17 @@ function takePendingOpen() {
 
 // ---------- updates from GitHub Releases
 //
-// The player opens right away; the check runs in the background and a found update downloads
-// and shows as a notice at the top of the window, installing on quit or at once from its
-// "Обновить" button. Every update's signature is verified first. Runs from source never update.
+// The player opens right away; the check runs in the background and a found update shows
+// an offer in the notice at the top. It downloads only after "Обновить" is pressed,
+// then every update's signature is verified before it can install. Runs from source never update.
 
 let updater = null;
 let updateState = { status: 'idle' };
+let updateGeneration = 0;
+let downloadGeneration = null;
+let checkGeneration = null;
+let checkPromise = null;
+let checkQueued = false;
 let releaseGate;
 const startupGate = new Promise(r => { releaseGate = r; });
 function sendUpdate(state) {
@@ -211,22 +216,39 @@ function releaseStartup() {
   releaseGate();
 }
 
-// Which builds to take: 'stable', or 'beta' (pre-releases with the video editor, ahead of the
-// main version). Going back to stable installs the newest main version even though its number
-// is lower than the beta's.
-const channelFile = path.join(app.getPath('userData'), 'update-channel.json');
-let updateChannel = (() => {
-  try {
-    return JSON.parse(fs.readFileSync(channelFile, 'utf8')).channel === 'beta' ? 'beta' : 'stable';
-  } catch {
-    return 'stable';
-  }
-})();
-
 function applyChannel() {
   if (!updater) return;
-  updater.allowPrerelease = updateChannel === 'beta';
-  updater.allowDowngrade = updateChannel === 'stable' && app.getVersion().includes('-');
+  updater.allowPrerelease = false;
+  // If a pre-release build is installed, allow the stable release to replace it.
+  updater.allowDowngrade = app.getVersion().includes('-');
+}
+
+// Serialize update checks. electron-updater returns the in-flight promise when a second check
+// is requested, so a channel change must wait for the old check and then run against the new feed.
+function checkForUpdates() {
+  if (!updater) return;
+  if (checkPromise) {
+    checkQueued = true;
+    return;
+  }
+  const generation = updateGeneration;
+  checkGeneration = generation;
+  sendUpdate({ status: 'checking' });
+  const pending = updater.checkForUpdates();
+  checkPromise = pending;
+  pending.catch(e => {
+    if (generation === updateGeneration && checkGeneration === generation) {
+      sendUpdate({ status: 'error', message: String(e && e.message || e).split('\n')[0] });
+    }
+  }).finally(() => {
+    if (checkPromise !== pending) return;
+    checkPromise = null;
+    checkGeneration = null;
+    if (checkQueued) {
+      checkQueued = false;
+      checkForUpdates();
+    }
+  });
 }
 
 // Signed updates. Every release is signed on the author's own machine with a private key that
@@ -275,41 +297,64 @@ function setupUpdates() {
   // stays off until an update passes the signature check, so an unverified file never installs
   updater.autoInstallOnAppQuit = false;
   applyChannel();
-  updater.on('checking-for-update', () => sendUpdate({ status: 'checking' }));
-  updater.on('update-not-available', () => sendUpdate({ status: 'latest' }));
-  updater.on('update-available', i => sendUpdate({ status: 'downloading', version: i.version, percent: 0 }));
-  updater.on('download-progress', p => sendUpdate({ status: 'downloading', version: updateState.version, percent: Math.round(p.percent) }));
+  updater.on('checking-for-update', () => {
+    if (checkGeneration === updateGeneration) sendUpdate({ status: 'checking' });
+  });
+  updater.on('update-not-available', () => {
+    if (checkGeneration === updateGeneration) sendUpdate({ status: 'latest' });
+  });
+  updater.on('update-available', i => {
+    if (checkGeneration !== updateGeneration) return;
+    downloadGeneration = updateGeneration;
+    sendUpdate({ status: 'downloading', version: i.version, percent: 0 });
+  });
+  updater.on('download-progress', p => {
+    if (downloadGeneration !== updateGeneration) return;
+    sendUpdate({ status: 'downloading', version: updateState.version, percent: Math.round(p.percent) });
+  });
+  updater.on('error', e => {
+    const generation = downloadGeneration == null ? checkGeneration : downloadGeneration;
+    if (generation === updateGeneration) {
+      sendUpdate({ status: 'error', message: String(e && e.message || e).split('\n')[0] });
+    }
+  });
   updater.on('update-downloaded', async i => {
+    if (downloadGeneration !== updateGeneration) return;
     try {
       await verifyUpdate(i);
     } catch (e) {
+      if (downloadGeneration !== updateGeneration) return;
       // a bad or unsigned file is left in place but never installed
       sendUpdate({ status: 'error', message: L('Обновление не прошло проверку подписи и не установлено', 'The update failed the signature check and was not installed') + ': ' + (e.message || e) });
       return;
     }
+    if (downloadGeneration !== updateGeneration) return;
     updater.autoInstallOnAppQuit = true; // verified: safe to install on quit
     sendUpdate({ status: 'ready', version: i.version });
   });
-  updater.on('error', e => sendUpdate({ status: 'error', message: String(e && e.message || e).split('\n')[0] }));
-  updater.checkForUpdates().catch(() => {});
+  // Both checkForUpdates() and downloadUpdate() reject on error. Handling their promises keeps
+  // errors associated with the generation that started the operation; the global error event
+  // cannot distinguish a stale download from a current channel check.
+  checkForUpdates();
 }
 
 ipcMain.handle('startup-gate', () => startupGate);
 ipcMain.handle('startup-skip', () => releaseStartup());
 
-ipcMain.handle('update-state', () => ({ ...updateState, current: app.getVersion(), enabled: !!updater, channel: updateChannel }));
-ipcMain.handle('update-channel', (_e, channel) => {
-  if (channel !== 'stable' && channel !== 'beta') return updateChannel;
-  updateChannel = channel;
-  try {
-    fs.writeFileSync(channelFile, JSON.stringify({ channel }));
-  } catch {}
-  applyChannel();
-  if (updater) updater.checkForUpdates().catch(() => {});
-  return updateChannel;
-});
+ipcMain.handle('update-state', () => ({ ...updateState, current: app.getVersion(), enabled: !!updater }));
 ipcMain.handle('update-check', () => {
-  if (updater) updater.checkForUpdates().catch(() => {});
+  checkForUpdates();
+});
+ipcMain.handle('update-download', () => {
+  // the user pressed "Обновить": start downloading now
+  if (updater && updateState.status === 'available') {
+    downloadGeneration = updateGeneration;
+    sendUpdate({ status: 'downloading', version: updateState.version, percent: 0 });
+    updater.downloadUpdate().catch(e => {
+      if (downloadGeneration !== updateGeneration) return;
+      sendUpdate({ status: 'error', message: String(e && e.message || e).split('\n')[0] });
+    });
+  }
 });
 ipcMain.handle('update-install', () => {
   // Silent install, then the new version starts by itself
@@ -406,7 +451,7 @@ ipcMain.handle('report-bug', (_e, { errors = [], where = '' } = {}) => {
     L('**Что случилось:**', '**What happened:**'), '', '',
     L('**Что делали перед этим:**', '**What you did before:**'), '', '',
     '---',
-    `Tako.player ${app.getVersion()}${updateChannel === 'beta' ? ' (beta)' : ''} · Windows ${os.release()}${where ? ' · ' + where : ''}`,
+    `Tako.player ${app.getVersion()} · Windows ${os.release()}${where ? ' · ' + where : ''}`,
   ];
   if (errors.length) lines.push('', L('Последние ошибки программы:', 'Recent errors:'), '```', errors.join('\n').slice(-2500), '```');
   const url = `${PROJECT_URL}/issues/new?body=${encodeURIComponent(lines.join('\n'))}`;

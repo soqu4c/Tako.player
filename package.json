@@ -1,6 +1,6 @@
 {
   "name": "takao",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Tako.player — медиаплеер",
   "author": "takao",
   "main": "main.js",
@@ -120,5 +120,8 @@
       "shortcutName": "Tako.player",
       "artifactName": "Tako.player-Setup-${version}.${ext}"
     }
+  },
+  "allowScripts": {
+    "electron@33.2.1": true
   }
 }

@@ -3,6 +3,23 @@
 
 const CHANGELOG = [
   {
+    version: '1.4.2',
+    date: '2026-12-07',
+    sections: [
+      [['Перемотка', 'Seeking'], [
+        ['При перетаскивании шкалы в окне видео показываются кадры из выбранного места.', 'Dragging the timeline previews frames from the selected position in the video.'],
+        ['Исправлен редкий показ кадров в длинных записях: точный поиск больше не прыгает только между ключевыми кадрами.', 'Fixed sparse frame updates in long recordings: accurate seeking no longer jumps only between keyframes.'],
+      ]],
+      [['Оптимизация', 'Performance'], [
+        ['Снижена нагрузка на процессор, когда плеер бездействует.', 'Reduced CPU use while the player is idle.'],
+      ]],
+      [['Обновления', 'Updates'], [
+        ['Бета-канал удалён: редактор и новые функции доступны в основной версии.', 'The beta channel is removed; the editor and new features are in the main release.'],
+        ['Обновление проверяется при запуске и скачивается в фоне; проверенная версия устанавливается при перезапуске.', 'Updates are checked at launch and downloaded in the background; a verified version installs on restart.'],
+      ]],
+    ],
+  },
+  {
     version: '1.4.1',
     date: '2026-11-15',
     sections: [
@@ -66,9 +83,6 @@ const CHANGELOG = [
     version: '1.3.1',
     date: '2026-11-01',
     sections: [
-      [['Бета-версия', 'Beta version'], [
-        ['Настройки → О программе → «Версия»: можно перейти на бету с видеоредактором и вернуться обратно на основную', 'Settings → About → “Version”: switch to the beta with the video editor, and back to the main version'],
-      ]],
       [['Что нового', 'What’s new'], [
         ['После обновления один раз показывается, что изменилось; потом — кнопкой на главном экране и в «О программе»', 'After an update the changes are shown once; later from the start screen and from About'],
       ]],
